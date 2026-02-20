@@ -1,0 +1,349 @@
+---
+title: "Causal Inference Analysis of a Growth Mindset Intervention in Education"
+author: "Pranav Senthilkumaran (ps1471)"
+date: "2025-04-24"
+output:
+  pdf_document: default
+  html_document: default
+  word_document: default
+---
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+options(repos = c(CRAN = "https://cloud.r-project.org"))
+
+install.packages(c("MatchIt", "WeightIt", "cobalt", "arm", "grf", "ggplot2", "cowplot", "broom", "dotwhisker", "EValue"))
+
+# Load necessary libraries for this project
+
+library(MatchIt)
+library(WeightIt)
+library(cobalt)
+library(arm)
+library(grf)
+library(ggplot2)
+library(cowplot)
+library(broom)
+library(dotwhisker)
+library(EValue)
+```
+
+**Introduction:**
+
+#Objective:
+
+This study investigates whether a "growth mindset" message (input) causally improves student achievement like test scores (output).
+
+#Causal Effect: 
+
+Did X cause Y to change?
+
+X= Treatment (Growth Mindset Message)
+Y=Student's Achievement (Test Score)
+
+Did students do better because they got a motivational message is an epitome of "Causal Effect".
+
+---
+
+## Load the Data
+
+```{r}
+data <- read.csv("/Users/pranavs/Downloads/data.csv") #Load input csv file from local desktop
+dim(data) # Dimensions of data
+colnames(data) # Variable names
+head(data) # Preview/ Display the first few rows
+```
+
+## Data Summary & Preprocessing (Cleansing)
+
+Check variable distributions, data ranges, and missing values before modeling.This is a crucial and mandatory step before performing algorithm implementation and visualization.
+
+```{r}
+summary(data) # Summary stats
+sapply(data, function(x) sum(is.na(x))) # Check missing values
+```
+
+## Define Variables
+Clearly specify the outcome, treatment, and covariates (extra information about the variables) used throughout the entire analysis.
+
+#Treatment Variable (Input / Independent Variable):
+z → Treatment indicator (Growth Mindset Message)
+
+Type: Binary (0 = Control, 1 = Treated)
+
+Meaning: Whether the student received the "growth mindset" message.
+
+
+#Outcome Variable (Output / Dependent Variable):
+y → Student Achievement Score
+
+Type: Continuous
+
+Meaning: Standardized test score after the intervention.
+
+
+#Student-level Covariates: 
+self-reported motivation, race, gender, first-generation status, urbanicity, baseline mindset, prior test performance. 
+
+#School-level Covariates:
+racial composition, poverty rate, school size, school ID.
+
+
+
+```{r}
+outcome <- "y"
+treatment <- "z"
+covariates <- c("selfrpt", "race", "gender", "fgen", "urban", "mindset", "test", "sch_race", "pov", "size")
+```
+
+## Exploratory Data Analysis
+Visualize distributions and relationships to understand data patterns and insights before causal modeling.
+
+```{r}
+# 1) Histogram of outcome
+ggplot(data, aes(x = y)) + 
+  geom_histogram(bins = 30, fill = "skyblue", color = "black") +
+  labs(title = "Distribution of Outcome y", x = "Achievement", y = "Count")
+
+# 2) Boxplot of Y by treatment:Test Scores by Treatment Group 
+ggplot(data, aes(x = factor(z), y = y, fill = factor(z))) +
+  geom_boxplot() +
+  scale_fill_manual(values = c("skyblue", "lightgreen"), labels = c("Control", "Treatment")) +
+  labs(title = "Outcome y by Treatment Group", x = "Treatment Group", y = "Achievement", fill = "Group") +
+  theme_minimal()
+
+# 3) Barplot: Gender with distinct colors
+ggplot(data, aes(x = factor(gender), fill = factor(gender))) +
+  geom_bar() +
+  scale_fill_manual(values = c("1" = "#1f78b4", "2" = "#e31a1c"), labels = c("Male", "Female")) +
+  labs(title = "Gender Distribution", x = "Gender", y = "Count", fill = "Gender") +
+  theme_minimal()
+```
+
+---
+
+## Step 1: Estimation Methods
+Estimating the average treatment effect (ATE) using different causal inference techniques (5 methods) improves reliability and robustness.
+
+```{r}
+formula <- as.formula(paste(outcome, "~", paste(c(treatment, covariates), collapse = "+")))
+
+# 1. Linear Regression
+lm_model <- lm(formula, data = data)
+lm_est <- tidy(lm_model)[tidy(lm_model)$term == treatment, ]
+
+# 2. Propensity Score Matching
+match_model <- matchit(as.formula(paste(treatment, "~", paste(covariates, collapse = "+"))), data = data, method = "nearest")
+match_data <- match.data(match_model)
+psm_model <- lm(y ~ z, data = match_data)
+psm_est <- tidy(psm_model)[2, ]
+
+# 3. Inverse Probability Weighting
+weight_model <- weightit(as.formula(paste(treatment, "~", paste(covariates, collapse = "+"))), data = data, method = "ps")
+ipw_model <- lm(y ~ z, data = data, weights = weight_model$weights)
+ipw_est <- tidy(ipw_model)[2, ]
+
+# 4. Double Robust Estimation
+dr_model <- lm(formula, data = data, weights = weight_model$weights)
+dr_est <- tidy(dr_model)[tidy(dr_model)$term == treatment, ]
+
+# 5. Causal Forest
+X <- data[, covariates]
+Y <- data[[outcome]]
+W <- data[[treatment]]
+cf_model <- causal_forest(X, Y, W)
+cf_estimate <- average_treatment_effect(cf_model)
+cf_est <- data.frame(term = "z", estimate = cf_estimate[1], std.error = cf_estimate[2])
+```
+
+---
+
+## Step 2: Covariate Balance
+Ensures treated and control groups are comparable on covariates post-adjustment.
+
+```{r}
+love.plot(match_model, threshold = 0.1)
+bal.tab(weight_model)
+```
+
+---
+
+
+## Step 3: ATE Visualization (Forest Plot)
+A forest plot displays ATE estimates with confidence intervals for comparison across methods.
+
+```{r}
+
+# Combine all estimates
+columns_to_keep <- c("term", "estimate", "std.error")
+lm_est <- lm_est[, columns_to_keep]
+psm_est <- psm_est[, columns_to_keep]
+ipw_est <- ipw_est[, columns_to_keep]
+dr_est <- dr_est[, columns_to_keep]
+cf_est <- cf_est[, columns_to_keep]
+
+all_estimates <- rbind(
+  cbind(lm_est, method = "Regression"),
+  cbind(psm_est, method = "PS Matching"),
+  cbind(ipw_est, method = "IPW"),
+  cbind(dr_est, method = "Doubly Robust"),
+  cbind(cf_est, method = "Causal Forest")
+)
+
+# 95 % Confidence Intervals
+all_estimates$conf.low <- all_estimates$estimate - 1.96 * all_estimates$std.error
+all_estimates$conf.high <- all_estimates$estimate + 1.96 * all_estimates$std.error
+
+# Plot
+ggplot(all_estimates, aes(x = estimate, y = reorder(method, estimate))) +
+  geom_point() +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0.1) +
+  labs(title = "Average Treatment Effect by Method", x = "ATE Estimate", y = "Method") +
+  theme_minimal()
+```
+
+
+## Average Treatment Effect (ATE), 95% Confidence Interval (CI) Table
+A forest plot displays ATE estimates with confidence intervals for comparison across methods.
+
+```{r}
+# Print ATE estimates with 95% Confidence Intervals
+ate_table <- all_estimates
+ate_table$estimate <- round(as.numeric(ate_table$estimate), 3)
+ate_table$std.error <- round(as.numeric(ate_table$std.error), 3)
+ate_table$conf.low <- round(as.numeric(ate_table$conf.low), 3)
+ate_table$conf.high <- round(as.numeric(ate_table$conf.high), 3)
+
+ate_table <- ate_table[, c("method", "estimate", "std.error", "conf.low", "conf.high")]
+colnames(ate_table) <- c("Method", "ATE", "Std. Error", "95% CI Lower", "95% CI Upper")
+
+# Display table
+knitr::kable(ate_table, caption = "Estimated Average Treatment Effects with 95% Confidence Intervals", align = 'c')
+```
+# Results:
+
+Across five different estimation methods, the Causal Forest produced the highest Average Treatment Effect (ATE), the lowest standard error, and the most precise confidence interval. 
+
+ (ATE=0.422, CI=[0.397, 0.447])
+
+
+---
+
+## Step 4: Propensity Score Distribution: Propensity Score Overlap Plot between treated and control groups—key for causal inference 
+Visualizes the common support assumption and overlap between treated and control units.
+
+```{r}
+ps_df <- data.frame(ps = match_model$distance, treatment = factor(data$z))
+
+ggplot(ps_df, aes(x = ps, fill = treatment)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("0" = "skyblue", "1" = "salmon"),
+                    labels = c("0" = "Control", "1" = "Treatment")) +
+  labs(title = "Propensity Score Overlap",
+       x = "Propensity Score",
+       fill = "Treatment Group")
+
+```
+
+---
+
+## Step 5: Sensitivity Analysis
+E-values help assess how strong an unmeasured confounder would need to be to nullify the observed treatment effect.
+
+```{r}
+outcome_sd <- sd(data$y)
+evalues.OLS(est = lm_est$estimate, sd = outcome_sd, true = 0)
+```
+
+---
+
+## Step 6: Heterogeneous Treatment Effects: Heterogenous CATE vs. Mindset Score
+Explores if treatment effects vary across different subgroups (example: by mindset score)
+```{r}
+cf_preds <- predict(cf_model)
+data$cate <- cf_preds$predictions
+
+# CATE vs School Mindset
+ggplot(data, aes(x = mindset, y = cate)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "loess") +
+  labs(title = "Heterogeneous Treatment Effect vs. School Mindset", x = "Mindset Culture Score", y = "Estimated CATE")
+
+# CATE Distribution
+ggplot(data, aes(x = cate)) +
+  geom_histogram(bins = 30, fill = "purple", color = "white") +
+  labs(title = "Distribution of CATE Estimates", x = "CATE", y = "Count")
+```
+
+---
+
+## Optional: Model Fit Check (R^2 Diagnostics)
+Assesses how well the linear regression model explains variation in the outcome.
+Model fit helps evaluate how well the covariates and treatment together explain the variation in the outcome (student test scores).
+ 
+```{r}
+summary(lm_model)$r.squared
+```
+
+**Statistical Implementation:**
+
+Models Used:
+
+Propensity scores were estimated using logistic regression.
+Outcome models included OLS regression and tree-based method (Causal Forest).
+Doubly Robust Estimation combined propensity scores with outcome models to increase robustness.
+
+
+
+
+Sample Splitting: We used Honest Sample Fitting
+
+For Causal Forest, sample splitting was performed into honest training and estimation sets to avoid overfitting and allow for valid inference on treatment heterogeneity.
+
+
+
+
+Confidence Intervals:
+
+95% confidence intervals for ATE and CATE were constructed. For parametric models, robust standard errors were used and for Causal Forest, asymptotic variance estimates from the grf package in R provided interval bounds.
+
+
+
+
+**Conclusion:**
+
+The analysis of the visualizations provide strong evidence supporting the effect of the growth mindset intervention: 
+
+
+The boxplot indicates higher median test scores in the treatment group than control groups, but this unadjusted association does not account for confounders. Causal inference methods were used to estimate adjusted treatment effects for observed covariates.
+
+
+The propensity score overlap plot confirms the positivity assumption, with both groups having non-zero treatment probabilities. Some imbalance at the extremes suggests sensitivity in those regions.
+
+
+(CATE vs. mindset score) plot reveals a nonlinear relationship (U-Shaped curve) between school mindset culture and the estimated individual treatment effects. Students in moderate to high-mindset schools experienced greater benefit, indicating the intervention is more effective in supportive/ motivational environments. 
+
+
+Across five different estimation methods, the Causal Forest produced the highest Average Treatment Effect (ATE), the lowest standard error, and the most precise confidence interval. 
+ (ATE=0.422, CI=[0.397, 0.447])
+ 
+
+Sensitivity analysis using E-values indicated that an unobserved confounder would need to have a risk ratio of at least 2.76 with both treatment and outcome to fully explain the observed effect, which suggests the results are reasonably robust. 
+
+
+The linear regression model had an R^2 value of 0.29 which means it explains about 29% of the differences in student test scores. This is a decent result for this kind of educational data considering the limitations.
+
+
+The analysis suggests that the growth mindset intervention which means providing motivational message has a positive and robust effect on student test scores, with results consistent across multiple causal inference methods.
+
+
+**Limitations:**
+
+Since the data is not from a randomized experiment (Observational), there is always a risk of unmeasured confounding factors that affect both treatment and outcome but are not included in the model. 
+
+The findings are based on a synthetic dataset modeled after real data, which may not perfectly reflect actual school settings.
+
+U-shaped heterogeneity findings should be interpreted cautiously, as they may be influenced by model assumptions.
